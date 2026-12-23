@@ -1,0 +1,57 @@
+[package]
+name = "powermonitor"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["jorjanion"]
+description = "Ultra-lightweight portable Windows hardware and game telemetry monitor with BatteryDock peripheral integration."
+repository = "https://github.com/jorjanion/PowerMonitor"
+
+[[bin]]
+name = "PowerMonitor"
+path = "src/main.rs"
+
+[dependencies]
+batterydock-core = { git = "https://github.com/jorjanion/BatteryDock", rev = "a008c12e8536763cdde019acb72c692e7f4ba602" }
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+windows-core = "0.58"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
