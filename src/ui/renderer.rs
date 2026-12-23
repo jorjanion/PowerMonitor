@@ -275,10 +275,10 @@ unsafe fn draw_header(
         brush.SetColor(&TEXT_MUTED);
         draw_text(
             rt,
-            &fonts.tiny_bold,
+            &fonts.tiny_bold_center,
             brush,
             badge,
-            rc(game_pill.right - 60.0, game_pill.top, game_pill.right - 12.0, game_pill.bottom),
+            rc(game_pill.right - 64.0, game_pill.top, game_pill.right - 8.0, game_pill.bottom),
         );
         hits.push(HitZone {
             rect: game_pill,
@@ -682,7 +682,7 @@ unsafe fn draw_ram_cooling_strip(
     // Right-aligned self footprint
     let self_txt = format!("{}  {}", s.self_usage, fmt_mb_or_gb(state.split.self_ram_bytes));
     brush.SetColor(&TEXT_MUTED);
-    draw_tabular_text(rt, dwrite, fonts, &fonts.tiny, brush, &self_txt, rc(inner_r - 130.0, y0, inner_r, y0 + 22.0));
+    draw_tabular_text(rt, dwrite, fonts, &fonts.tiny_right, brush, &self_txt, rc(inner_r - 150.0, y0, inner_r, y0 + 22.0));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -943,10 +943,10 @@ unsafe fn draw_game_panel(
         });
         draw_text(
             rt,
-            &fonts.tiny_bold,
+            &fonts.tiny_bold_center,
             brush,
             if is_confirm { s.confirm_btn } else { s.end_btn },
-            rc(btn_r.left + 8.0, btn_r.top, btn_r.right - 4.0, btn_r.bottom),
+            btn_r,
         );
         hits.push(HitZone {
             rect: btn_r,
@@ -1509,7 +1509,7 @@ unsafe fn draw_pill_btn(
     });
     rt.DrawRoundedRectangle(&rr(rect, 8.0), brush, 1.0, None);
     brush.SetColor(&if active { TEXT_PRIMARY } else { TEXT_SECONDARY });
-    draw_text(rt, &fonts.tiny_bold, brush, label, rc(rect.left + 10.0, rect.top, rect.right - 6.0, rect.bottom));
+    draw_text(rt, &fonts.tiny_bold_center, brush, label, rect);
 }
 
 unsafe fn draw_accent_pill(
@@ -1526,7 +1526,7 @@ unsafe fn draw_accent_pill(
     brush.SetColor(&with_alpha(accent, 0.65));
     rt.DrawRoundedRectangle(&rr(rect, 8.0), brush, 1.0, None);
     brush.SetColor(&accent);
-    draw_text(rt, &fonts.tiny_bold, brush, label, rc(rect.left + 12.0, rect.top, rect.right - 6.0, rect.bottom));
+    draw_text(rt, &fonts.tiny_bold_center, brush, label, rect);
 }
 
 unsafe fn draw_small_badge(
@@ -1543,7 +1543,7 @@ unsafe fn draw_small_badge(
     brush.SetColor(&with_alpha(accent, 0.15));
     rt.FillRoundedRectangle(&rr(r, 6.0), brush);
     brush.SetColor(&accent);
-    draw_text(rt, &fonts.tiny_bold, brush, label, rc(r.left + 8.0, r.top, r.right - 4.0, r.bottom));
+    draw_text(rt, &fonts.tiny_bold_center, brush, label, r);
 }
 
 unsafe fn draw_inline_chip(
@@ -1560,7 +1560,7 @@ unsafe fn draw_inline_chip(
     brush.SetColor(&BG_ELEVATED);
     rt.FillRoundedRectangle(&rr(r, 6.0), brush);
     brush.SetColor(&accent);
-    draw_text(rt, &fonts.tiny, brush, label, rc(r.left + 8.0, r.top, r.right - 6.0, r.bottom));
+    draw_text(rt, &fonts.tiny_bold_center, brush, label, r);
     w
 }
 

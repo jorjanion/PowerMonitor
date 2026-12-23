@@ -6,7 +6,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 
@@ -48,7 +48,9 @@ pub struct Fonts {
     pub small_medium: IDWriteTextFormat,
     pub small_right: IDWriteTextFormat,
     pub tiny: IDWriteTextFormat,
+    pub tiny_right: IDWriteTextFormat,
     pub tiny_bold: IDWriteTextFormat,
+    pub tiny_bold_center: IDWriteTextFormat,
     pub wrap_small: IDWriteTextFormat,
     pub tabular: Option<IDWriteTypography>,
 }
@@ -129,7 +131,14 @@ impl Fonts {
                 false,
             )?,
             tiny: make(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false)?,
+            tiny_right: make(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false)?,
             tiny_bold: make(10.5, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false)?,
+            tiny_bold_center: make(
+                10.5,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                false,
+            )?,
             wrap_small: make(11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true)?,
             tabular,
         })

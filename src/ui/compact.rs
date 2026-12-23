@@ -114,12 +114,7 @@ pub fn render_compact(
         } else {
             s.optimize
         };
-        draw_text(rt, fonts, &fonts.tiny_bold, &brush, opt_label, D2D_RECT_F {
-            left: opt_rect.left + 8.0,
-            top: opt_rect.top,
-            right: opt_rect.right - 4.0,
-            bottom: opt_rect.bottom,
-        });
+        draw_text(rt, fonts, &fonts.tiny_bold_center, &brush, opt_label, opt_rect);
         hits.push(HitZone {
             rect: opt_rect,
             action: if state.optimizer_active {
@@ -147,12 +142,7 @@ pub fn render_compact(
             &brush,
         );
         brush.SetColor(&TEXT_PRIMARY);
-        draw_text(rt, fonts, &fonts.tiny_bold, &brush, s.expand, D2D_RECT_F {
-            left: exp_rect.left + 10.0,
-            top: exp_rect.top,
-            right: exp_rect.right - 4.0,
-            bottom: exp_rect.bottom,
-        });
+        draw_text(rt, fonts, &fonts.tiny_bold_center, &brush, s.expand, exp_rect);
         hits.push(HitZone {
             rect: exp_rect,
             action: HitAction::ToggleCompact,

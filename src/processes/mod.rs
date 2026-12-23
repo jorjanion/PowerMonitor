@@ -234,6 +234,8 @@ pub fn is_protected_process(name: &str, pid: u32) -> bool {
             | "mpdefendercoreservice.exe"
             | "nvcontainer.exe"
             | "nvdisplay.container.exe"
+            | "nvidia overlay.exe"
+            | "nvidia share.exe"
             | "rtkauduservice64.exe"
             | "powermonitor.exe"
             | "miniglass.exe"
