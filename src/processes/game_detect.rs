@@ -88,7 +88,7 @@ impl GameDetector {
                 let mut best: Option<(&ProcessInfo, i32)> = None;
                 for p in processes {
                     let s = score_game_candidate(p);
-                    if s >= 45 && best.map(|(_, bs)| s > bs).unwrap_or(true) {
+                    if s >= 50 && best.map(|(_, bs)| s > bs).unwrap_or(true) {
                         best = Some((p, s));
                     }
                 }
@@ -224,6 +224,31 @@ pub fn is_non_game_app(name: &str) -> bool {
             | "slack.exe"
             | "telegram.exe"
             | "whatsapp.exe"
+            | "whatsapp.root.exe"
+            | "msedgewebview2.exe"
+            | "gemini.exe"
+            | "notion.exe"
+            | "fancontrol.exe"
+            | "lghub.exe"
+            | "lghub_agent.exe"
+            | "lghub_system_tray.exe"
+            | "razercentral.exe"
+            | "synapse3.exe"
+            | "icue.exe"
+            | "armourycrate.exe"
+            | "powertoys.exe"
+            | "everything.exe"
+            | "sharex.exe"
+            | "streamlabs obs.exe"
+            | "mpv.exe"
+            | "photos.exe"
+            | "microsoft.photos.exe"
+            | "winword.exe"
+            | "excel.exe"
+            | "powerpnt.exe"
+            | "outlook.exe"
+            | "olk.exe"
+            | "onenote.exe"
             | "windowsterminal.exe"
             | "powershell.exe"
             | "pwsh.exe"
@@ -282,20 +307,26 @@ pub fn score_game_candidate(p: &ProcessInfo) -> i32 {
     if is_protected_process(&p.name, p.pid) || is_non_game_app(&p.name) {
         return 0;
     }
+    let lower_path = p.exe_path.to_ascii_lowercase();
+    if lower_path.contains(r"\windowsapps\") && !lower_path.contains(r"\xboxgames\") {
+        return 0;
+    }
     let mut score = 0i32;
-    if p.has_3d_gpu || p.gpu_pct > 3.0 {
+    if p.gpu_pct >= 5.0 || p.vram_bytes >= 450 * 1024 * 1024 {
         score += 40;
-    }
-    if p.has_fullscreen_window {
-        score += 35;
-    }
-    if is_known_game_path(&p.exe_path) {
-        score += 30;
-    }
-    if p.gpu_pct > 15.0 {
+    } else if p.has_3d_gpu {
         score += 15;
     }
-    if p.cpu_pct > 8.0 && p.ram_bytes > 400 * 1024 * 1024 {
+    if p.has_fullscreen_window {
+        score += 30;
+    }
+    if is_known_game_path(&p.exe_path) {
+        score += 35;
+    }
+    if p.gpu_pct >= 15.0 {
+        score += 15;
+    }
+    if p.cpu_pct >= 8.0 && p.ram_bytes >= 500 * 1024 * 1024 {
         score += 10;
     }
     score
@@ -435,5 +466,45 @@ mod tests {
         let g = split.game.expect("manual game should track");
         assert_eq!(g.pid, 400);
         assert!(g.is_manual);
+    }
+
+    #[test]
+    fn does_not_detect_whatsapp_or_idle_maximized_webview_as_game() {
+        let mut whatsapp = proc_with(
+            600,
+            "WhatsApp.Root.exe",
+            r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe",
+            0.5,
+            0.0,
+            220,
+        );
+        whatsapp.has_fullscreen_window = true;
+        whatsapp.has_3d_gpu = true;
+
+        let mut store_app = proc_with(
+            601,
+            "RandomStoreApp.exe",
+            r"C:\Program Files\WindowsApps\SomeVendor.App\RandomStoreApp.exe",
+            1.0,
+            2.0,
+            300,
+        );
+        store_app.has_fullscreen_window = true;
+        store_app.has_3d_gpu = true;
+
+        let mut idle_desktop = proc_with(
+            602,
+            "SomeElectronApp.exe",
+            r"C:\Users\me\AppData\Local\SomeElectronApp\SomeElectronApp.exe",
+            1.0,
+            0.0,
+            350,
+        );
+        idle_desktop.has_fullscreen_window = true;
+        idle_desktop.has_3d_gpu = true;
+
+        let mut det = GameDetector::new();
+        let split = det.analyze(&[whatsapp, store_app, idle_desktop], 999);
+        assert!(split.game.is_none());
     }
 }
