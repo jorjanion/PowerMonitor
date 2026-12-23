@@ -40,10 +40,12 @@ impl<const N: usize> RingBuffer<N> {
         }
     }
 
+    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -60,6 +62,7 @@ impl<const N: usize> RingBuffer<N> {
         out
     }
 
+    #[allow(dead_code)]
     pub fn latest(&self) -> Option<f32> {
         if self.len == 0 {
             None

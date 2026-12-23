@@ -70,6 +70,7 @@ pub struct PidGpuUsage {
 
 #[derive(Debug, Clone, Default)]
 pub struct GpuSample {
+    #[allow(dead_code)]
     pub available: bool,
     pub name: String,
     pub gpu_pct: f32,

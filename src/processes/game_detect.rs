@@ -12,6 +12,7 @@ pub enum GameMode {
 #[derive(Debug, Clone, Default)]
 pub struct DetectedGame {
     pub pid: u32,
+    #[allow(dead_code)]
     pub name: String,
     pub display_name: String,
     pub exe_path: String,
@@ -53,6 +54,7 @@ impl GameDetector {
         }
     }
 
+    #[allow(dead_code)]
     pub fn mode(&self) -> GameMode {
         self.mode
     }

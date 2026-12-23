@@ -57,6 +57,7 @@ impl BatteryMonitor {
         }
     }
 
+    #[allow(dead_code)]
     pub fn latest_devices(&self) -> Vec<DeviceBattery> {
         self.engine.latest_battery_snapshot().devices
     }

@@ -17,12 +17,15 @@ pub struct SessionSummary {
     pub game_name: String,
     pub is_active: bool,
     pub duration: Duration,
+    #[allow(dead_code)]
     pub samples: u64,
     pub avg_cpu_pct: f32,
     pub max_cpu_pct: f32,
     pub avg_cpu_clock_mhz: f32,
     pub max_cpu_clock_mhz: f32,
+    #[allow(dead_code)]
     pub avg_cpu_temp_c: Option<f32>,
+    #[allow(dead_code)]
     pub max_cpu_temp_c: Option<f32>,
     pub avg_gpu_pct: f32,
     pub max_gpu_pct: f32,
@@ -30,11 +33,13 @@ pub struct SessionSummary {
     pub max_gpu_temp_c: Option<f32>,
     pub avg_gpu_clock_mhz: Option<f32>,
     pub max_gpu_clock_mhz: Option<u32>,
+    #[allow(dead_code)]
     pub max_gpu_fan_rpm: Option<u32>,
     pub avg_ram_used_bytes: u64,
     pub max_ram_used_bytes: u64,
     pub avg_bg_cpu_pct: f32,
     pub max_bg_cpu_pct: f32,
+    #[allow(dead_code)]
     pub avg_bg_ram_bytes: u64,
     pub top_offenders: Vec<SessionOffender>,
 }

@@ -1,0 +1,900 @@
+pub mod capture;
+pub mod compact;
+pub mod renderer;
+pub mod theme;
+
+use crate::battery::{BatteryMonitor, DeviceBattery};
+use crate::config::AppConfig;
+use crate::i18n::{strings, Lang};
+use crate::processes::game_detect::{GameDetector, ResourceSplit};
+use crate::processes::optimizer::{GameOptimizer, OptimizeCandidate, OptimizeOptions};
+use crate::processes::session::{GameSessionTracker, SessionSummary};
+use crate::processes::{terminate_process_safe, ProcessInfo, ProcessSampler};
+use crate::telemetry::cpu_ram::CpuRamSampler;
+use crate::telemetry::gpu_fallback::FallbackGpuSampler;
+use crate::telemetry::gpu_nvml::NvmlSampler;
+use crate::telemetry::sensors::OptionalSensors;
+use crate::telemetry::{HardwareSnapshot, TelemetryHistory};
+use parking_lot::Mutex;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MONITORINFO,
+    MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW,
+    GetClientRect, GetMessageW, GetWindowRect, LoadCursorW, LoadIconW, PostQuitMessage,
+    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, GWL_EXSTYLE, GWL_STYLE, HTCAPTION, HTCLIENT, IDC_ARROW, MSG,
+    SWP_FRAMECHANGED, SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_TOPMOST,
+    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+};
+
+const TIMER_TICK_ID: usize = 1;
+const WINDOW_CLASS: PCWSTR = w!("PowerMonitorMainWindow");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiTab {
+    Live,
+    Session,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Popover {
+    None,
+    Optimize,
+    ProcessPicker,
+    Threshold,
+}
+
+#[derive(Debug, Clone)]
+pub enum HitAction {
+    Noop,
+    ToggleLang,
+    ToggleCompact,
+    OpenOptimizeFromCompact,
+    SetTab(UiTab),
+    TogglePopover(Popover),
+    ClosePopover,
+    SelectGameAuto,
+    SelectGameManual(u32),
+    SetThreshold(u8),
+    RefreshBatteries,
+    ResetSession,
+    KillProcess { pid: u32, name: String },
+    ToggleOptimizeCandidate(usize),
+    ToggleOptBoostPriority,
+    ToggleOptTrimRam,
+    ToggleOptHighPerf,
+    ApplyOptimization,
+    RestoreOptimization,
+}
+
+#[derive(Debug, Clone)]
+pub struct HitZone {
+    pub rect: D2D_RECT_F,
+    pub action: HitAction,
+}
+
+pub struct UiViewState {
+    pub lang: Lang,
+    pub tab: UiTab,
+    pub popover: Popover,
+    pub compact_mode: bool,
+    pub low_battery_threshold: u8,
+    pub hw: HardwareSnapshot,
+    pub history: TelemetryHistory,
+    pub split: ResourceSplit,
+    pub processes: Vec<ProcessInfo>,
+    pub session: Option<SessionSummary>,
+    pub active_session_duration: Option<Duration>,
+    pub devices: Vec<DeviceBattery>,
+    pub optimize_plan: Vec<OptimizeCandidate>,
+    pub optimize_options: OptimizeOptions,
+    pub optimizer_active: bool,
+    pub confirm_kill_pid: Option<u32>,
+    pub confirm_kill_at: Option<Instant>,
+    pub status_banner: Option<String>,
+    pub status_banner_until: Option<Instant>,
+    pub hover_pos: Option<(f32, f32)>,
+}
+
+impl UiViewState {
+    pub fn hover_rect_matches(&self, rect: D2D_RECT_F) -> bool {
+        if let Some((x, y)) = self.hover_pos {
+            x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+        } else {
+            false
+        }
+    }
+}
+
+pub struct ScreenshotArgs {
+    pub out_path: PathBuf,
+    pub width: i32,
+    pub height: i32,
+    pub compact: bool,
+    pub optimize_popover: bool,
+}
+
+pub fn parse_screenshot_args() -> Option<ScreenshotArgs> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut out_path = None;
+    let mut width = 1080i32;
+    let mut height = 1920i32;
+    let mut compact = false;
+    let mut optimize_popover = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--screenshot" => {
+                if i + 1 < args.len() {
+                    out_path = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                }
+            }
+            "--width" => {
+                if i + 1 < args.len() {
+                    width = args[i + 1].parse().unwrap_or(1080);
+                    i += 1;
+                }
+            }
+            "--height" => {
+                if i + 1 < args.len() {
+                    height = args[i + 1].parse().unwrap_or(1920);
+                    i += 1;
+                }
+            }
+            "--compact" => compact = true,
+            "--optimize-popover" => optimize_popover = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    out_path.map(|out_path| ScreenshotArgs {
+        out_path,
+        width: width.max(320),
+        height: height.max(100),
+        compact,
+        optimize_popover,
+    })
+}
+
+struct SharedApp {
+    hwnd: HWND,
+    config: AppConfig,
+    view: UiViewState,
+    cpu_ram: CpuRamSampler,
+    nvml: Option<NvmlSampler>,
+    gpu_fallback: FallbackGpuSampler,
+    sensors: OptionalSensors,
+    proc_sampler: ProcessSampler,
+    detector: GameDetector,
+    session_tracker: GameSessionTracker,
+    optimizer: GameOptimizer,
+    battery: BatteryMonitor,
+    d2d_factory: ID2D1Factory,
+    dwrite_factory: IDWriteFactory,
+    fonts: theme::Fonts,
+    rt: Option<ID2D1HwndRenderTarget>,
+    hits: Vec<HitZone>,
+    last_window_rect: Option<(i32, i32)>,
+    screenshot: Option<ScreenshotArgs>,
+    ticks: u32,
+}
+
+static APP_STATE: Mutex<Option<Arc<Mutex<SharedApp>>>> = Mutex::new(None);
+// SharedApp is exclusively accessed on the main Win32 UI thread inside wnd_proc.
+unsafe impl Send for SharedApp {}
+
+fn get_app() -> Option<Arc<Mutex<SharedApp>>> {
+    APP_STATE.lock().clone()
+}
+
+pub fn run() -> Result<(), String> {
+    let screenshot = parse_screenshot_args();
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        // Single-instance check (skip during screenshot verification runs)
+        let _mutex = if screenshot.is_none() {
+            let m = CreateMutexW(None, false, w!("Local\\PowerMonitorSingleInstance")).ok();
+            if windows::Win32::Foundation::GetLastError()
+                == windows::Win32::Foundation::ERROR_ALREADY_EXISTS
+            {
+                if let Ok(existing) = FindWindowW(WINDOW_CLASS, None) {
+                    if !existing.0.is_null() {
+                        let _ = ShowWindow(existing, SW_RESTORE);
+                        let _ = SetForegroundWindow(existing);
+                    }
+                }
+                return Ok(());
+            }
+            m
+        } else {
+            None
+        };
+
+        let config = AppConfig::load();
+        let lang = Lang::resolve(config.language);
+
+        let d2d_factory: ID2D1Factory =
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                .map_err(|e| format!("D2D1CreateFactory: {e}"))?;
+        let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+            .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
+        let fonts = theme::Fonts::new(&dwrite_factory).map_err(|e| format!("Fonts: {e}"))?;
+
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let icon = LoadIconW(hinstance, PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default();
+        let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: WINDOW_CLASS,
+            hCursor: cursor,
+            hIcon: icon,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let (compact_init, init_w, init_h) = if let Some(ref sa) = screenshot {
+            (sa.compact, sa.width, sa.height)
+        } else if config.compact_mode {
+            (
+                true,
+                compact::COMPACT_WIDTH as i32,
+                compact::COMPACT_HEIGHT as i32,
+            )
+        } else {
+            let (dw, dh) = default_dashboard_size(config.window_size);
+            (false, dw, dh)
+        };
+
+        let style = if compact_init {
+            WS_POPUP | WS_VISIBLE
+        } else {
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE
+        };
+        let ex_style = if compact_init {
+            WS_EX_TOPMOST
+        } else {
+            Default::default()
+        };
+
+        let mut win_rect = RECT {
+            left: 0,
+            top: 0,
+            right: init_w,
+            bottom: init_h,
+        };
+        if !compact_init && screenshot.is_none() {
+            let _ = AdjustWindowRectEx(&mut win_rect, style, false, ex_style);
+        }
+        let create_w = win_rect.right - win_rect.left;
+        let create_h = win_rect.bottom - win_rect.top;
+
+        let (pos_x, pos_y) = if let Some((cx, cy)) = config.compact_pos.filter(|_| compact_init) {
+            (cx, cy)
+        } else if screenshot.is_some() {
+            (0, 0)
+        } else {
+            let _ = WS_MINIMIZEBOX;
+            (80, 40)
+        };
+
+        let hwnd = CreateWindowExW(
+            ex_style,
+            WINDOW_CLASS,
+            w!("PowerMonitor"),
+            style,
+            pos_x,
+            pos_y,
+            create_w,
+            create_h,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW: {e}"))?;
+
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let cpu_ram = CpuRamSampler::new();
+        let logical_cores = cpu_ram.logical_cores();
+        let nvml = NvmlSampler::try_new();
+        let gpu_fallback = FallbackGpuSampler::new();
+        let sensors = OptionalSensors::new();
+        let proc_sampler = ProcessSampler::new(logical_cores);
+        let battery = BatteryMonitor::start();
+
+        let view = UiViewState {
+            lang,
+            tab: UiTab::Live,
+            popover: if screenshot.as_ref().is_some_and(|s| s.optimize_popover) {
+                Popover::Optimize
+            } else {
+                Popover::None
+            },
+            compact_mode: compact_init,
+            low_battery_threshold: config.clamped_threshold(),
+            hw: HardwareSnapshot::default(),
+            history: TelemetryHistory::default(),
+            split: ResourceSplit::default(),
+            processes: Vec::new(),
+            session: None,
+            active_session_duration: None,
+            devices: Vec::new(),
+            optimize_plan: Vec::new(),
+            optimize_options: OptimizeOptions::default(),
+            optimizer_active: false,
+            confirm_kill_pid: None,
+            confirm_kill_at: None,
+            status_banner: None,
+            status_banner_until: None,
+            hover_pos: None,
+        };
+
+        let shared = Arc::new(Mutex::new(SharedApp {
+            hwnd,
+            config,
+            view,
+            cpu_ram,
+            nvml,
+            gpu_fallback,
+            sensors,
+            proc_sampler,
+            detector: GameDetector::new(),
+            session_tracker: GameSessionTracker::default(),
+            optimizer: GameOptimizer::default(),
+            battery,
+            d2d_factory,
+            dwrite_factory,
+            fonts,
+            rt: None,
+            hits: Vec::new(),
+            last_window_rect: None,
+            screenshot,
+            ticks: 0,
+        }));
+
+        *APP_STATE.lock() = Some(shared.clone());
+
+        // Initial warm-up sample so first painted frame already shows live hardware numbers
+        shared.lock().tick_telemetry();
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = InvalidateRect(hwnd, None, false);
+
+        SetTimer(hwnd, TIMER_TICK_ID, 1000, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        // Restore priorities / power scheme on clean exit
+        if let Some(app_arc) = APP_STATE.lock().take() {
+            let mut app = app_arc.lock();
+            app.optimizer.restore();
+            if !app.view.compact_mode && app.screenshot.is_none() {
+                let mut r = RECT::default();
+                if GetWindowRect(app.hwnd, &mut r).is_ok() {
+                    let _ = GetCurrentProcess();
+                    let w = r.right - r.left;
+                    let h = r.bottom - r.top;
+                    if w >= 360 && h >= 420 {
+                        app.config.window_size = Some((w, h));
+                        app.config.save();
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn default_dashboard_size(saved: Option<(i32, i32)>) -> (i32, i32) {
+    if let Some((w, h)) = saved {
+        return (w.clamp(420, 1920), h.clamp(480, 1920));
+    }
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let mw = mi.rcWork.right - mi.rcWork.left;
+            let mh = mi.rcWork.bottom - mi.rcWork.top;
+            if mh > mw {
+                // Vertical monitor (e.g. 1080x1920)
+                return ((mw as f32 * 0.88) as i32, (mh as f32 * 0.84) as i32);
+            }
+            return (1040.min(mw - 40), 700.min(mh - 40));
+        }
+    }
+    (1020, 700)
+}
+
+impl SharedApp {
+    fn tick_telemetry(&mut self) {
+        self.ticks = self.ticks.saturating_add(1);
+        let cpu_ram = self.cpu_ram.sample();
+        let gpu = if let Some(ref mut nvml) = self.nvml {
+            nvml.sample()
+        } else {
+            self.gpu_fallback.sample()
+        };
+        let sensors = self.sensors.sample();
+
+        let processes = self.proc_sampler.sample(&gpu.per_pid);
+        let split = self.detector.analyze(&processes, self.proc_sampler.self_pid());
+
+        // Auto-restore optimizer when the tracked game closes
+        let had_game = self.view.split.game.is_some();
+        if had_game && split.game.is_none() && self.optimizer.is_active() {
+            self.optimizer.restore();
+            self.view.optimizer_active = false;
+            self.set_banner(strings(self.view.lang).opt_restored);
+        }
+
+        let hw = HardwareSnapshot {
+            cpu_ram,
+            gpu,
+            sensors,
+        };
+        self.view.history.record(&hw, split.bg_cpu_pct);
+        self.view.session = self.session_tracker.update(&hw, &split);
+        self.view.active_session_duration = self.session_tracker.active_duration();
+        self.view.devices = self
+            .battery
+            .poll_and_notify(self.view.low_battery_threshold, self.view.lang);
+        self.view.hw = hw;
+        self.view.split = split;
+        self.view.processes = processes;
+
+        if self.view.popover == Popover::Optimize {
+            self.refresh_optimize_plan();
+        }
+
+        // Expire 2-click kill confirmation after 4 seconds
+        if let Some(at) = self.view.confirm_kill_at {
+            if at.elapsed() >= Duration::from_secs(4) {
+                self.view.confirm_kill_pid = None;
+                self.view.confirm_kill_at = None;
+            }
+        }
+        // Expire transient banner
+        if let Some(until) = self.view.status_banner_until {
+            if Instant::now() >= until {
+                self.view.status_banner = None;
+                self.view.status_banner_until = None;
+            }
+        }
+    }
+
+    fn refresh_optimize_plan(&mut self) {
+        let empty = std::collections::HashSet::new();
+        let (game_pids, game_path) = match self.view.split.game {
+            Some(ref g) => (&g.group_pids, g.exe_path.as_str()),
+            None => (&empty, ""),
+        };
+        let prev_selected: std::collections::HashMap<String, bool> = self
+            .view
+            .optimize_plan
+            .iter()
+            .map(|c| (c.group_name.clone(), c.selected))
+            .collect();
+        let mut plan = GameOptimizer::build_plan(&self.view.processes, game_pids, game_path);
+        for c in &mut plan {
+            if let Some(&sel) = prev_selected.get(&c.group_name) {
+                c.selected = sel;
+            }
+        }
+        self.view.optimize_plan = plan;
+    }
+
+    fn set_banner(&mut self, text: impl Into<String>) {
+        self.view.status_banner = Some(text.into());
+        self.view.status_banner_until = Some(Instant::now() + Duration::from_secs(5));
+    }
+
+    fn ensure_render_target(&mut self) -> Option<ID2D1HwndRenderTarget> {
+        if let Some(ref rt) = self.rt {
+            return Some(rt.clone());
+        }
+        unsafe {
+            let mut rect = RECT::default();
+            if GetClientRect(self.hwnd, &mut rect).is_err() {
+                return None;
+            }
+            let width = (rect.right - rect.left).max(1) as u32;
+            let height = (rect.bottom - rect.top).max(1) as u32;
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd: self.hwnd,
+                pixelSize: D2D_SIZE_U { width, height },
+                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            };
+            let rt = self
+                .d2d_factory
+                .CreateHwndRenderTarget(&rt_props, &hwnd_props)
+                .ok()?;
+            self.rt = Some(rt.clone());
+            Some(rt)
+        }
+    }
+
+    fn render(&mut self) {
+        let Some(rt) = self.ensure_render_target() else {
+            return;
+        };
+        unsafe {
+            let mut rect = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut rect);
+            let px_w = (rect.right - rect.left).max(1) as f32;
+            let px_h = (rect.bottom - rect.top).max(1) as f32;
+            let dpi = GetDpiForWindow(self.hwnd).max(96) as f32;
+            let scale = dpi / 96.0;
+            rt.SetDpi(dpi, dpi);
+            let dip_w = px_w / scale;
+            let dip_h = px_h / scale;
+
+            self.hits.clear();
+            rt.BeginDraw();
+            if self.view.compact_mode {
+                compact::render_compact(&rt, &self.fonts, &self.view, dip_w, dip_h, &mut self.hits);
+            } else {
+                renderer::render_dashboard(
+                    &self.d2d_factory,
+                    &self.dwrite_factory,
+                    &rt,
+                    &self.fonts,
+                    &self.view,
+                    dip_w,
+                    dip_h,
+                    &mut self.hits,
+                );
+            }
+            if rt.EndDraw(None, None).is_err() {
+                self.rt = None;
+            }
+        }
+    }
+
+    fn toggle_compact(&mut self, open_optimize: bool) {
+        let entering = !self.view.compact_mode;
+        unsafe {
+            if entering {
+                let mut r = RECT::default();
+                if GetWindowRect(self.hwnd, &mut r).is_ok() {
+                    self.last_window_rect = Some((r.right - r.left, r.bottom - r.top));
+                    self.config.window_size = self.last_window_rect;
+                }
+                self.view.compact_mode = true;
+                self.view.popover = Popover::None;
+                let dpi = GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0;
+                let w = (compact::COMPACT_WIDTH * dpi).round() as i32;
+                let h = (compact::COMPACT_HEIGHT * dpi).round() as i32;
+                let (x, y) = self.config.compact_pos.unwrap_or((40, 40));
+                let _ = SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
+                let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, WS_EX_TOPMOST.0 as isize);
+                let _ = SetWindowPos(self.hwnd, HWND(-1isize as *mut _), x, y, w, h, SWP_FRAMECHANGED);
+            } else {
+                let mut r = RECT::default();
+                if GetWindowRect(self.hwnd, &mut r).is_ok() {
+                    self.config.compact_pos = Some((r.left, r.top));
+                }
+                self.view.compact_mode = false;
+                if open_optimize {
+                    self.refresh_optimize_plan();
+                    self.view.popover = Popover::Optimize;
+                }
+                let (dw, dh) = self
+                    .last_window_rect
+                    .unwrap_or_else(|| default_dashboard_size(self.config.window_size));
+                let _ = SetWindowLongPtrW(
+                    self.hwnd,
+                    GWL_STYLE,
+                    (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize,
+                );
+                let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, 0);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND(-2isize as *mut _),
+                    80,
+                    40,
+                    dw,
+                    dh,
+                    SWP_FRAMECHANGED | SWP_NOZORDER,
+                );
+            }
+            self.config.compact_mode = self.view.compact_mode;
+            self.config.save();
+            let _ = InvalidateRect(self.hwnd, None, false);
+        }
+    }
+
+    fn handle_click(&mut self, dip_x: f32, dip_y: f32) {
+        let mut chosen = None;
+        // Iterate reverse so topmost layers (popovers) receive clicks first
+        for zone in self.hits.iter().rev() {
+            if dip_x >= zone.rect.left
+                && dip_x <= zone.rect.right
+                && dip_y >= zone.rect.top
+                && dip_y <= zone.rect.bottom
+            {
+                chosen = Some(zone.action.clone());
+                break;
+            }
+        }
+
+        let Some(action) = chosen else {
+            return;
+        };
+
+        match action {
+            HitAction::Noop => {}
+            HitAction::ToggleLang => {
+                self.view.lang = self.view.lang.toggled();
+                self.config.language = self.view.lang.to_setting();
+                self.config.save();
+            }
+            HitAction::ToggleCompact => self.toggle_compact(false),
+            HitAction::OpenOptimizeFromCompact => self.toggle_compact(true),
+            HitAction::SetTab(tab) => self.view.tab = tab,
+            HitAction::TogglePopover(p) => {
+                if self.view.popover == p {
+                    self.view.popover = Popover::None;
+                } else {
+                    if p == Popover::Optimize {
+                        self.refresh_optimize_plan();
+                    }
+                    self.view.popover = p;
+                }
+            }
+            HitAction::ClosePopover => self.view.popover = Popover::None,
+            HitAction::SelectGameAuto => {
+                self.detector.set_auto();
+                self.view.popover = Popover::None;
+                self.tick_telemetry();
+            }
+            HitAction::SelectGameManual(pid) => {
+                self.detector.set_manual(pid);
+                self.view.popover = Popover::None;
+                self.tick_telemetry();
+            }
+            HitAction::SetThreshold(val) => {
+                self.view.low_battery_threshold = val;
+                self.config.set_threshold(val);
+                self.config.save();
+                self.view.popover = Popover::None;
+            }
+            HitAction::RefreshBatteries => {
+                self.battery.trigger_refresh();
+            }
+            HitAction::ResetSession => {
+                self.session_tracker.reset();
+                self.view.session = None;
+            }
+            HitAction::KillProcess { pid, name } => {
+                if self.view.confirm_kill_pid == Some(pid) {
+                    let _ = terminate_process_safe(pid, &name);
+                    self.view.confirm_kill_pid = None;
+                    self.view.confirm_kill_at = None;
+                    self.tick_telemetry();
+                } else {
+                    self.view.confirm_kill_pid = Some(pid);
+                    self.view.confirm_kill_at = Some(Instant::now());
+                }
+            }
+            HitAction::ToggleOptimizeCandidate(idx) => {
+                if let Some(c) = self.view.optimize_plan.get_mut(idx) {
+                    c.selected = !c.selected;
+                }
+            }
+            HitAction::ToggleOptBoostPriority => {
+                self.view.optimize_options.boost_priority = !self.view.optimize_options.boost_priority;
+            }
+            HitAction::ToggleOptTrimRam => {
+                self.view.optimize_options.trim_ram = !self.view.optimize_options.trim_ram;
+            }
+            HitAction::ToggleOptHighPerf => {
+                self.view.optimize_options.high_perf_power = !self.view.optimize_options.high_perf_power;
+            }
+            HitAction::ApplyOptimization => {
+                let empty = std::collections::HashSet::new();
+                let (game_pid, game_pids) = match self.view.split.game {
+                    Some(ref g) => (Some(g.pid), &g.group_pids),
+                    None => (None, &empty),
+                };
+                let res = self.optimizer.apply(
+                    &self.view.optimize_plan,
+                    &self.view.processes,
+                    game_pid,
+                    game_pids,
+                    &self.view.optimize_options,
+                );
+                self.view.optimizer_active = self.optimizer.is_active();
+                self.view.popover = Popover::None;
+                let s = strings(self.view.lang);
+                self.set_banner(format!(
+                    "{}: {} proc, ~{}",
+                    s.opt_done_prefix,
+                    res.closed_processes,
+                    theme::fmt_mb_or_gb(res.estimated_ram_freed)
+                ));
+                self.tick_telemetry();
+            }
+            HitAction::RestoreOptimization => {
+                self.optimizer.restore();
+                self.view.optimizer_active = false;
+                self.set_banner(strings(self.view.lang).opt_restored);
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, false);
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            if let Some(app_arc) = get_app() {
+                app_arc.lock().render();
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            if let Some(app_arc) = get_app() {
+                let app = app_arc.lock();
+                if let Some(ref rt) = app.rt {
+                    let w = (lparam.0 & 0xFFFF) as u32;
+                    let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+                    if w > 0 && h > 0 {
+                        let _ = rt.Resize(&D2D_SIZE_U { width: w, height: h });
+                    }
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_TICK_ID {
+                if let Some(app_arc) = get_app() {
+                    let mut should_exit = false;
+                    {
+                        let mut app = app_arc.lock();
+                        app.tick_telemetry();
+                        app.render();
+                        if app.ticks >= 2 {
+                            if let Some(sa) = app.screenshot.take() {
+                                let _ = capture::capture_hwnd_to_png(hwnd, &sa.out_path);
+                                should_exit = true;
+                            }
+                        }
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                    if should_exit {
+                        PostQuitMessage(0);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+            let x = (lparam.0 & 0xFFFF) as i16 as f32 / dpi;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / dpi;
+            if let Some(app_arc) = get_app() {
+                app_arc.lock().view.hover_pos = Some((x, y));
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            let _ = TrackMouseEvent;
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+            let x = (lparam.0 & 0xFFFF) as i16 as f32 / dpi;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / dpi;
+            if let Some(app_arc) = get_app() {
+                app_arc.lock().handle_click(x, y);
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let default = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if default.0 == HTCLIENT as isize {
+                if let Some(app_arc) = get_app() {
+                    let app = app_arc.lock();
+                    if app.view.compact_mode {
+                        let screen_x = (lparam.0 & 0xFFFF) as i16;
+                        let screen_y = ((lparam.0 >> 16) & 0xFFFF) as i16;
+                        let mut pt = POINT {
+                            x: screen_x as i32,
+                            y: screen_y as i32,
+                        };
+                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                        let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                        let dx = pt.x as f32 / dpi;
+                        let dy = pt.y as f32 / dpi;
+                        let over_btn = app.hits.iter().any(|z| {
+                            dx >= z.rect.left
+                                && dx <= z.rect.right
+                                && dy >= z.rect.top
+                                && dy <= z.rect.bottom
+                        });
+                        if !over_btn {
+                            return LRESULT(HTCAPTION as isize);
+                        }
+                    }
+                }
+            }
+            default
+        }
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

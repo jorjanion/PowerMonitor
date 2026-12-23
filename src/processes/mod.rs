@@ -31,6 +31,7 @@ pub struct ProcessInfo {
     pub cpu_pct: f32,
     pub gpu_pct: f32,
     pub ram_bytes: u64,
+    #[allow(dead_code)]
     pub vram_bytes: u64,
     pub has_fullscreen_window: bool,
     pub has_visible_window: bool,

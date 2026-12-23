@@ -19,6 +19,7 @@ parking_lot = "0.12"
 crossbeam-channel = "0.5"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
+    "Foundation_Numerics",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",

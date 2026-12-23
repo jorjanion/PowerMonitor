@@ -28,11 +28,13 @@ struct ProcessorPowerInformation {
 #[derive(Debug, Clone, Default)]
 pub struct CpuRamSample {
     pub cpu_model: String,
+    #[allow(dead_code)]
     pub logical_cores: u32,
     pub cpu_pct: f32,
     pub cpu_clock_mhz: f32,
     pub ram_used_bytes: u64,
     pub ram_total_bytes: u64,
+    #[allow(dead_code)]
     pub ram_avail_bytes: u64,
     pub ram_pct: f32,
 }
