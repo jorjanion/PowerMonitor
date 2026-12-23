@@ -5,6 +5,8 @@ mod config;
 #[allow(dead_code)]
 mod i18n;
 #[allow(dead_code)]
+mod processes;
+#[allow(dead_code)]
 mod telemetry;
 
 fn main() {
