@@ -4,6 +4,8 @@
 mod config;
 #[allow(dead_code)]
 mod i18n;
+#[allow(dead_code)]
+mod telemetry;
 
 fn main() {
     let _ = config::AppConfig::default();
