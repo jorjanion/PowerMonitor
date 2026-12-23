@@ -1,0 +1,8 @@
+The files AMDFamily17.bin and IntelMSR.bin in this directory are official
+signed PawnIO modules from:
+
+  https://github.com/namazso/PawnIO.Modules (release 0.2.12)
+
+They are licensed under the GNU Lesser General Public License v2.1 or later
+(LGPL-2.1-or-later). Source code and license text are available in the upstream
+repository above.

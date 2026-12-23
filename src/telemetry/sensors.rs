@@ -1,3 +1,4 @@
+use super::pawnio::PawnIoStatus;
 use std::time::{Duration, Instant};
 use windows::core::{w, BSTR, PCWSTR, VARIANT};
 use windows::Win32::Foundation::CloseHandle;
@@ -21,6 +22,7 @@ const HWINFO_READING_FAN: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SensorSource {
+    PawnIo,
     HwInfo,
     LibreHardwareMonitor,
     OpenHardwareMonitor,
@@ -32,6 +34,7 @@ pub enum SensorSource {
 impl SensorSource {
     pub fn label(self) -> &'static str {
         match self {
+            SensorSource::PawnIo => "PawnIO",
             SensorSource::HwInfo => "HWiNFO64",
             SensorSource::LibreHardwareMonitor => "LHM",
             SensorSource::OpenHardwareMonitor => "OHM",
@@ -52,10 +55,12 @@ pub struct SensorSample {
     pub source: SensorSource,
     pub cpu_temp_c: Option<f32>,
     pub mobo_fans: Vec<FanReading>,
+    pub needs_admin_for_pawnio: bool,
 }
 
 pub struct OptionalSensors {
     com_ready: bool,
+    pawnio: PawnIoStatus,
     active_source: SensorSource,
     last_probe: Instant,
 }
@@ -63,14 +68,32 @@ pub struct OptionalSensors {
 impl OptionalSensors {
     pub fn new() -> Self {
         let com_ready = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+        let pawnio = PawnIoStatus::probe();
         Self {
             com_ready,
+            pawnio,
             active_source: SensorSource::None,
             last_probe: Instant::now() - Duration::from_secs(60),
         }
     }
 
     pub fn sample(&mut self) -> SensorSample {
+        let mut pawnio_temp = None;
+        if let PawnIoStatus::Ready(ref reader) = self.pawnio {
+            pawnio_temp = reader.read_cpu_temp_c();
+        }
+        let needs_admin_for_pawnio = matches!(self.pawnio, PawnIoStatus::NeedsAdmin);
+
+        // If PawnIO gives us CPU temp directly, still return it immediately.
+        if let Some(temp) = pawnio_temp {
+            return SensorSample {
+                source: SensorSource::PawnIo,
+                cpu_temp_c: Some(temp),
+                mobo_fans: Vec::new(),
+                needs_admin_for_pawnio: false,
+            };
+        }
+
         // Fast path: check HWiNFO shared memory if active or due for probe
         let should_probe = self.active_source == SensorSource::None
             && self.last_probe.elapsed() >= Duration::from_secs(10);
@@ -124,7 +147,10 @@ impl OptionalSensors {
         if should_probe {
             self.last_probe = Instant::now();
         }
-        SensorSample::default()
+        SensorSample {
+            needs_admin_for_pawnio,
+            ..Default::default()
+        }
     }
 }
 
@@ -254,6 +280,7 @@ pub fn parse_hwinfo_buffer(buf: &[u8]) -> Option<SensorSample> {
         source: SensorSource::HwInfo,
         cpu_temp_c,
         mobo_fans,
+        needs_admin_for_pawnio: false,
     })
 }
 
@@ -377,6 +404,7 @@ fn read_ohm_wmi(namespace: PCWSTR, source: SensorSource) -> Option<SensorSample>
             source,
             cpu_temp_c,
             mobo_fans,
+            needs_admin_for_pawnio: false,
         })
     }
 }
@@ -412,6 +440,7 @@ fn read_acpi_thermal() -> Option<SensorSample> {
                             source: SensorSource::Acpi,
                             cpu_temp_c: Some(c),
                             mobo_fans: Vec::new(),
+                            needs_admin_for_pawnio: false,
                         });
                     }
                 }

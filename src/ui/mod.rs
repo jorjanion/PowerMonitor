@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
@@ -44,14 +44,15 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW,
     GetClientRect, GetMessageW, GetWindowRect, LoadCursorW, LoadIconW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, GWL_EXSTYLE, GWL_STYLE, HTCAPTION, HTCLIENT, IDC_ARROW, MSG,
-    SWP_FRAMECHANGED, SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_TOPMOST,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    SWP_FRAMECHANGED, SWP_NOZORDER, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const TIMER_TICK_ID: usize = 1;
@@ -92,6 +93,7 @@ pub enum HitAction {
     ToggleOptHighPerf,
     ApplyOptimization,
     RestoreOptimization,
+    RelaunchAsAdmin,
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +209,7 @@ struct SharedApp {
     last_window_rect: Option<(i32, i32)>,
     screenshot: Option<ScreenshotArgs>,
     ticks: u32,
+    instance_mutex: Option<HANDLE>,
 }
 
 static APP_STATE: Mutex<Option<Arc<Mutex<SharedApp>>>> = Mutex::new(None);
@@ -224,7 +227,7 @@ pub fn run() -> Result<(), String> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         // Single-instance check (skip during screenshot verification runs)
-        let _mutex = if screenshot.is_none() {
+        let instance_mutex = if screenshot.is_none() {
             let m = CreateMutexW(None, false, w!("Local\\PowerMonitorSingleInstance")).ok();
             if windows::Win32::Foundation::GetLastError()
                 == windows::Win32::Foundation::ERROR_ALREADY_EXISTS
@@ -391,6 +394,7 @@ pub fn run() -> Result<(), String> {
             last_window_rect: None,
             screenshot,
             ticks: 0,
+            instance_mutex,
         }));
 
         *APP_STATE.lock() = Some(shared.clone());
@@ -776,6 +780,42 @@ impl SharedApp {
                 self.optimizer.restore();
                 self.view.optimizer_active = false;
                 self.set_banner(strings(self.view.lang).opt_restored);
+            }
+            HitAction::RelaunchAsAdmin => {
+                if let Ok(exe) = std::env::current_exe() {
+                    // Release single-instance mutex so the elevated process can start cleanly
+                    if let Some(m) = self.instance_mutex.take() {
+                        unsafe {
+                            let _ = CloseHandle(m);
+                        }
+                    }
+                    use std::os::windows::ffi::OsStrExt;
+                    let wide_exe: Vec<u16> = exe
+                        .as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let res = unsafe {
+                        ShellExecuteW(
+                            self.hwnd,
+                            w!("runas"),
+                            PCWSTR(wide_exe.as_ptr()),
+                            None,
+                            None,
+                            SW_SHOWNORMAL,
+                        )
+                    };
+                    if (res.0 as isize) > 32 {
+                        unsafe {
+                            PostQuitMessage(0);
+                        }
+                        return;
+                    }
+                    // If user cancelled UAC, re-acquire mutex gracefully
+                    self.instance_mutex = unsafe {
+                        CreateMutexW(None, false, w!("Local\\PowerMonitorSingleInstance")).ok()
+                    };
+                }
             }
         }
         unsafe {

@@ -23,11 +23,12 @@ It is designed to stay open on a second monitor (including vertical 1080x1920 di
 
 ## Portable design and optional CPU sensors
 
-`PowerMonitor.exe` runs without installation or administrator prompts. Windows does not expose desktop CPU package temperatures or Super I/O motherboard fan RPMs to unprivileged processes directly, so PowerMonitor checks for optional sensor providers in this order:
+`PowerMonitor.exe` runs without installation or forced administrator prompts. Windows does not expose desktop CPU package temperatures or Super I/O motherboard fan RPMs to unprivileged processes directly, so PowerMonitor checks for CPU temperature providers in this order:
 
-1. HWiNFO64 with Shared Memory enabled (`Global\HWiNFO_SENS_SM2`)
-2. LibreHardwareMonitor or OpenHardwareMonitor with WMI enabled (including PawnIO-backed builds)
-3. ACPI thermal zones (`MSAcpi_ThermalZoneTemperature`)
+1. Native **PawnIO** support (when `PawnIO` is installed on Windows, embedding the official signed `AMDFamily17.bin` and `IntelMSR.bin` modules from `namazso/PawnIO.Modules`). If PowerMonitor is running without admin rights, the CPU card displays a one-click `Enable °C` pill to relaunch elevated.
+2. HWiNFO64 with Shared Memory enabled (`Global\HWiNFO_SENS_SM2`)
+3. LibreHardwareMonitor or OpenHardwareMonitor with WMI enabled (including PawnIO-backed builds)
+4. ACPI thermal zones (`MSAcpi_ThermalZoneTemperature`)
 
 When none of them is active, GPU temperature, GPU fans, clocks, power draw, CPU usage/clocks, RAM, process analysis, and peripheral batteries continue working normally.
 

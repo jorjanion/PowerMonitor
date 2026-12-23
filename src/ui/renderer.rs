@@ -94,12 +94,12 @@ pub fn render_dashboard(
                 let cw = (w - pad * 2.0 - gap) / 2.0;
                 let cpu_r = rc(pad, y, pad + cw, y + cpu_gpu_h);
                 let gpu_r = rc(cpu_r.right + gap, y, w - pad, y + cpu_gpu_h);
-                draw_cpu_card(factory, dwrite, rt, fonts, &brush, s, state, cpu_r);
+                draw_cpu_card(factory, dwrite, rt, fonts, &brush, s, state, cpu_r, hits);
                 draw_gpu_card(factory, dwrite, rt, fonts, &brush, s, state, gpu_r);
                 y = cpu_r.bottom + gap;
             } else {
                 let cpu_r = rc(pad, y, w - pad, y + cpu_gpu_h);
-                draw_cpu_card(factory, dwrite, rt, fonts, &brush, s, state, cpu_r);
+                draw_cpu_card(factory, dwrite, rt, fonts, &brush, s, state, cpu_r, hits);
                 y = cpu_r.bottom + gap;
                 let gpu_r = rc(pad, y, w - pad, y + cpu_gpu_h);
                 draw_gpu_card(factory, dwrite, rt, fonts, &brush, s, state, gpu_r);
@@ -137,7 +137,7 @@ pub fn render_dashboard(
             let gpu_r = rc(cpu_r.right + gap, y, cpu_r.right + gap + cw, y + top_h);
             let ram_r = rc(gpu_r.right + gap, y, w - pad, y + top_h);
 
-            draw_cpu_card(factory, dwrite, rt, fonts, &brush, s, state, cpu_r);
+            draw_cpu_card(factory, dwrite, rt, fonts, &brush, s, state, cpu_r, hits);
             draw_gpu_card(factory, dwrite, rt, fonts, &brush, s, state, gpu_r);
             draw_ram_cooling_card(factory, dwrite, rt, fonts, &brush, s, state, ram_r);
             y = cpu_r.bottom + gap;
@@ -419,6 +419,7 @@ unsafe fn draw_cpu_card(
     s: Strings,
     state: &UiViewState,
     rect: D2D_RECT_F,
+    hits: &mut Vec<HitZone>,
 ) {
     draw_card_bg(rt, brush, rect);
     let pad = 16.0;
@@ -429,10 +430,26 @@ unsafe fn draw_cpu_card(
     brush.SetColor(&TEXT_SECONDARY);
     draw_text(rt, &fonts.card_title, brush, s.cpu, rc(inner_l, rect.top + 14.0, inner_l + 60.0, rect.top + 32.0));
 
-    // Temperature pill or subtle hint
+    // Temperature pill or one-click Admin elevation pill when PawnIO is installed
     if let Some(t) = state.hw.sensors.cpu_temp_c {
         let tc = temp_color(t);
         draw_small_badge(rt, fonts, brush, &format!("{t:.0} °C"), tc, inner_r, rect.top + 14.0);
+    } else if state.hw.sensors.needs_admin_for_pawnio {
+        let bw = 78.0;
+        let br = rc(inner_r - bw, rect.top + 12.0, inner_r, rect.top + 34.0);
+        draw_accent_pill(
+            rt,
+            fonts,
+            brush,
+            br,
+            s.enable_cpu_temp_btn,
+            ACCENT_AMBER,
+            state.hover_rect_matches(br),
+        );
+        hits.push(HitZone {
+            rect: br,
+            action: HitAction::RelaunchAsAdmin,
+        });
     } else {
         draw_small_badge(rt, fonts, brush, "-- °C", TEXT_MUTED, inner_r, rect.top + 14.0);
     }
@@ -675,8 +692,17 @@ unsafe fn draw_ram_cooling_strip(
             x += w + 8.0;
         }
     } else if state.hw.sensors.source == SensorSource::None {
-        brush.SetColor(&TEXT_MUTED);
-        draw_text(rt, &fonts.tiny, brush, s.no_cpu_sensor, rc(x + 2.0, y0, inner_r - 130.0, y0 + 22.0));
+        let hint = if state.hw.sensors.needs_admin_for_pawnio {
+            s.pawnio_admin_hint
+        } else {
+            s.no_cpu_sensor
+        };
+        brush.SetColor(&if state.hw.sensors.needs_admin_for_pawnio {
+            ACCENT_AMBER
+        } else {
+            TEXT_MUTED
+        });
+        draw_text(rt, &fonts.tiny, brush, hint, rc(x + 2.0, y0, inner_r - 130.0, y0 + 22.0));
     }
 
     // Right-aligned self footprint

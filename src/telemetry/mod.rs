@@ -1,6 +1,7 @@
 pub mod cpu_ram;
 pub mod gpu_fallback;
 pub mod gpu_nvml;
+pub mod pawnio;
 pub mod sensors;
 
 use self::cpu_ram::CpuRamSample;
