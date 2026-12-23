@@ -50,10 +50,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMessageW, GetWindowRect, LoadCursorW, LoadIconW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, GWL_EXSTYLE, GWL_STYLE, HTCAPTION, HTCLIENT, IDC_ARROW, MSG,
-    SWP_FRAMECHANGED, SWP_NOZORDER, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOZORDER, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
+
+enum PostClickAction {
+    None,
+    RelaunchAsAdmin {
+        hwnd: HWND,
+        exe: PathBuf,
+        released_mutex: Option<HANDLE>,
+    },
+    ApplyWindowMode {
+        hwnd: HWND,
+        style: WINDOW_STYLE,
+        ex_style: WINDOW_EX_STYLE,
+        insert_after: HWND,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        flags: SET_WINDOW_POS_FLAGS,
+    },
+}
 
 const TIMER_TICK_ID: usize = 1;
 const WINDOW_CLASS: PCWSTR = w!("PowerMonitorMainWindow");
@@ -612,9 +633,9 @@ impl SharedApp {
         }
     }
 
-    fn toggle_compact(&mut self, open_optimize: bool) {
+    fn toggle_compact(&mut self, open_optimize: bool) -> PostClickAction {
         let entering = !self.view.compact_mode;
-        unsafe {
+        let post = unsafe {
             if entering {
                 let mut r = RECT::default();
                 if GetWindowRect(self.hwnd, &mut r).is_ok() {
@@ -627,9 +648,17 @@ impl SharedApp {
                 let w = (compact::COMPACT_WIDTH * dpi).round() as i32;
                 let h = (compact::COMPACT_HEIGHT * dpi).round() as i32;
                 let (x, y) = self.config.compact_pos.unwrap_or((40, 40));
-                let _ = SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
-                let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, WS_EX_TOPMOST.0 as isize);
-                let _ = SetWindowPos(self.hwnd, HWND(-1isize as *mut _), x, y, w, h, SWP_FRAMECHANGED);
+                PostClickAction::ApplyWindowMode {
+                    hwnd: self.hwnd,
+                    style: WS_POPUP | WS_VISIBLE,
+                    ex_style: WS_EX_TOPMOST,
+                    insert_after: HWND(-1isize as *mut _),
+                    x,
+                    y,
+                    w,
+                    h,
+                    flags: SWP_FRAMECHANGED,
+                }
             } else {
                 let mut r = RECT::default();
                 if GetWindowRect(self.hwnd, &mut r).is_ok() {
@@ -643,29 +672,25 @@ impl SharedApp {
                 let (dw, dh) = self
                     .last_window_rect
                     .unwrap_or_else(|| default_dashboard_size(self.config.window_size));
-                let _ = SetWindowLongPtrW(
-                    self.hwnd,
-                    GWL_STYLE,
-                    (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize,
-                );
-                let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, 0);
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND(-2isize as *mut _),
-                    80,
-                    40,
-                    dw,
-                    dh,
-                    SWP_FRAMECHANGED | SWP_NOZORDER,
-                );
+                PostClickAction::ApplyWindowMode {
+                    hwnd: self.hwnd,
+                    style: WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    ex_style: WINDOW_EX_STYLE(0),
+                    insert_after: HWND(-2isize as *mut _),
+                    x: 80,
+                    y: 40,
+                    w: dw,
+                    h: dh,
+                    flags: SWP_FRAMECHANGED | SWP_NOZORDER,
+                }
             }
-            self.config.compact_mode = self.view.compact_mode;
-            self.config.save();
-            let _ = InvalidateRect(self.hwnd, None, false);
-        }
+        };
+        self.config.compact_mode = self.view.compact_mode;
+        self.config.save();
+        post
     }
 
-    fn handle_click(&mut self, dip_x: f32, dip_y: f32) {
+    fn handle_click(&mut self, dip_x: f32, dip_y: f32) -> PostClickAction {
         let mut chosen = None;
         // Iterate reverse so topmost layers (popovers) receive clicks first
         for zone in self.hits.iter().rev() {
@@ -680,9 +705,10 @@ impl SharedApp {
         }
 
         let Some(action) = chosen else {
-            return;
+            return PostClickAction::None;
         };
 
+        let mut post = PostClickAction::None;
         match action {
             HitAction::Noop => {}
             HitAction::ToggleLang => {
@@ -690,8 +716,8 @@ impl SharedApp {
                 self.config.language = self.view.lang.to_setting();
                 self.config.save();
             }
-            HitAction::ToggleCompact => self.toggle_compact(false),
-            HitAction::OpenOptimizeFromCompact => self.toggle_compact(true),
+            HitAction::ToggleCompact => post = self.toggle_compact(false),
+            HitAction::OpenOptimizeFromCompact => post = self.toggle_compact(true),
             HitAction::SetTab(tab) => self.view.tab = tab,
             HitAction::TogglePopover(p) => {
                 if self.view.popover == p {
@@ -783,37 +809,10 @@ impl SharedApp {
             }
             HitAction::RelaunchAsAdmin => {
                 if let Ok(exe) = std::env::current_exe() {
-                    // Release single-instance mutex so the elevated process can start cleanly
-                    if let Some(m) = self.instance_mutex.take() {
-                        unsafe {
-                            let _ = CloseHandle(m);
-                        }
-                    }
-                    use std::os::windows::ffi::OsStrExt;
-                    let wide_exe: Vec<u16> = exe
-                        .as_os_str()
-                        .encode_wide()
-                        .chain(std::iter::once(0))
-                        .collect();
-                    let res = unsafe {
-                        ShellExecuteW(
-                            self.hwnd,
-                            w!("runas"),
-                            PCWSTR(wide_exe.as_ptr()),
-                            None,
-                            None,
-                            SW_SHOWNORMAL,
-                        )
-                    };
-                    if (res.0 as isize) > 32 {
-                        unsafe {
-                            PostQuitMessage(0);
-                        }
-                        return;
-                    }
-                    // If user cancelled UAC, re-acquire mutex gracefully
-                    self.instance_mutex = unsafe {
-                        CreateMutexW(None, false, w!("Local\\PowerMonitorSingleInstance")).ok()
+                    return PostClickAction::RelaunchAsAdmin {
+                        hwnd: self.hwnd,
+                        exe,
+                        released_mutex: self.instance_mutex.take(),
                     };
                 }
             }
@@ -821,6 +820,7 @@ impl SharedApp {
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
+        post
     }
 }
 
@@ -835,19 +835,22 @@ unsafe extern "system" fn wnd_proc(
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut ps);
             if let Some(app_arc) = get_app() {
-                app_arc.lock().render();
+                if let Some(mut app) = app_arc.try_lock() {
+                    app.render();
+                }
             }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_SIZE => {
             if let Some(app_arc) = get_app() {
-                let app = app_arc.lock();
-                if let Some(ref rt) = app.rt {
-                    let w = (lparam.0 & 0xFFFF) as u32;
-                    let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
-                    if w > 0 && h > 0 {
-                        let _ = rt.Resize(&D2D_SIZE_U { width: w, height: h });
+                if let Some(app) = app_arc.try_lock() {
+                    if let Some(ref rt) = app.rt {
+                        let w = (lparam.0 & 0xFFFF) as u32;
+                        let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+                        if w > 0 && h > 0 {
+                            let _ = rt.Resize(&D2D_SIZE_U { width: w, height: h });
+                        }
                     }
                 }
                 let _ = InvalidateRect(hwnd, None, false);
@@ -858,8 +861,7 @@ unsafe extern "system" fn wnd_proc(
             if wparam.0 == TIMER_TICK_ID {
                 if let Some(app_arc) = get_app() {
                     let mut should_exit = false;
-                    {
-                        let mut app = app_arc.lock();
+                    if let Some(mut app) = app_arc.try_lock() {
                         app.tick_telemetry();
                         app.render();
                         if app.ticks >= 2 {
@@ -882,7 +884,9 @@ unsafe extern "system" fn wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32 / dpi;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / dpi;
             if let Some(app_arc) = get_app() {
-                app_arc.lock().view.hover_pos = Some((x, y));
+                if let Some(mut app) = app_arc.try_lock() {
+                    app.view.hover_pos = Some((x, y));
+                }
                 let _ = InvalidateRect(hwnd, None, false);
             }
             let _ = TrackMouseEvent;
@@ -893,7 +897,57 @@ unsafe extern "system" fn wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32 / dpi;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / dpi;
             if let Some(app_arc) = get_app() {
-                app_arc.lock().handle_click(x, y);
+                // Execute modal/window-changing calls AFTER releasing the lock to prevent re-entrant deadlocks.
+                let post = app_arc.lock().handle_click(x, y);
+                match post {
+                    PostClickAction::None => {}
+                    PostClickAction::RelaunchAsAdmin {
+                        hwnd,
+                        exe,
+                        released_mutex,
+                    } => {
+                        if let Some(m) = released_mutex {
+                            let _ = CloseHandle(m);
+                        }
+                        use std::os::windows::ffi::OsStrExt;
+                        let wide_exe: Vec<u16> = exe
+                            .as_os_str()
+                            .encode_wide()
+                            .chain(std::iter::once(0))
+                            .collect();
+                        let res = ShellExecuteW(
+                            hwnd,
+                            w!("runas"),
+                            PCWSTR(wide_exe.as_ptr()),
+                            None,
+                            None,
+                            SW_SHOWNORMAL,
+                        );
+                        if (res.0 as isize) > 32 {
+                            PostQuitMessage(0);
+                        } else if let Some(mut app) = app_arc.try_lock() {
+                            app.instance_mutex =
+                                CreateMutexW(None, false, w!("Local\\PowerMonitorSingleInstance"))
+                                    .ok();
+                        }
+                    }
+                    PostClickAction::ApplyWindowMode {
+                        hwnd,
+                        style,
+                        ex_style,
+                        insert_after,
+                        x,
+                        y,
+                        w,
+                        h,
+                        flags,
+                    } => {
+                        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, style.0 as isize);
+                        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style.0 as isize);
+                        let _ = SetWindowPos(hwnd, insert_after, x, y, w, h, flags);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -901,26 +955,27 @@ unsafe extern "system" fn wnd_proc(
             let default = DefWindowProcW(hwnd, msg, wparam, lparam);
             if default.0 == HTCLIENT as isize {
                 if let Some(app_arc) = get_app() {
-                    let app = app_arc.lock();
-                    if app.view.compact_mode {
-                        let screen_x = (lparam.0 & 0xFFFF) as i16;
-                        let screen_y = ((lparam.0 >> 16) & 0xFFFF) as i16;
-                        let mut pt = POINT {
-                            x: screen_x as i32,
-                            y: screen_y as i32,
-                        };
-                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
-                        let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-                        let dx = pt.x as f32 / dpi;
-                        let dy = pt.y as f32 / dpi;
-                        let over_btn = app.hits.iter().any(|z| {
-                            dx >= z.rect.left
-                                && dx <= z.rect.right
-                                && dy >= z.rect.top
-                                && dy <= z.rect.bottom
-                        });
-                        if !over_btn {
-                            return LRESULT(HTCAPTION as isize);
+                    if let Some(app) = app_arc.try_lock() {
+                        if app.view.compact_mode {
+                            let screen_x = (lparam.0 & 0xFFFF) as i16;
+                            let screen_y = ((lparam.0 >> 16) & 0xFFFF) as i16;
+                            let mut pt = POINT {
+                                x: screen_x as i32,
+                                y: screen_y as i32,
+                            };
+                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                            let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                            let dx = pt.x as f32 / dpi;
+                            let dy = pt.y as f32 / dpi;
+                            let over_btn = app.hits.iter().any(|z| {
+                                dx >= z.rect.left
+                                    && dx <= z.rect.right
+                                    && dy >= z.rect.top
+                                    && dy <= z.rect.bottom
+                            });
+                            if !over_btn {
+                                return LRESULT(HTCAPTION as isize);
+                            }
                         }
                     }
                 }

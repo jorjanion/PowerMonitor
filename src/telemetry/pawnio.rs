@@ -1,7 +1,10 @@
 use std::os::windows::ffi::OsStrExt;
-use windows::core::{PCSTR, PCWSTR};
-use windows::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE};
+use windows::core::{w, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Threading::{
+    OpenMutexW, ReleaseMutex, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE,
+};
 
 const AMD_FAMILY17_MODULE: &[u8] = include_bytes!("../../assets/pawnio/AMDFamily17.bin");
 const INTEL_MSR_MODULE: &[u8] = include_bytes!("../../assets/pawnio/IntelMSR.bin");
@@ -145,6 +148,15 @@ impl PawnIoReader {
         unsafe {
             match self.mode {
                 PawnIoMode::AmdSmn => {
+                    let pci_mutex = OpenMutexW(
+                        SYNCHRONIZATION_SYNCHRONIZE,
+                        false,
+                        w!(r"Global\Access_PCI"),
+                    )
+                    .ok();
+                    if let Some(m) = pci_mutex {
+                        let _ = WaitForSingleObject(m, 50);
+                    }
                     let input = [F17H_M01H_THM_TCON_CUR_TMP];
                     let mut out = [0u64; 1];
                     let mut ret_size = 0usize;
@@ -157,6 +169,10 @@ impl PawnIoReader {
                         1,
                         &mut ret_size,
                     );
+                    if let Some(m) = pci_mutex {
+                        let _ = ReleaseMutex(m);
+                        let _ = CloseHandle(m);
+                    }
                     if hr >= 0 && ret_size >= 1 {
                         decode_amd_tctl(out[0])
                     } else {
