@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "batterydock-core"
 version = "0.1.0"
-source = "git+https://github.com/jorjanion/BatteryDock?rev=a008c12e8536763cdde019acb72c692e7f4ba602#a008c12e8536763cdde019acb72c692e7f4ba602"
+source = "git+https://github.com/jorjanion/BatteryDock?rev=b8e7602f5ff626d4e90c1f0318820d0c641a29c4#b8e7602f5ff626d4e90c1f0318820d0c641a29c4"
 dependencies = [
  "crossbeam-channel",
  "hidapi",

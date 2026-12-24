@@ -12,7 +12,7 @@ name = "PowerMonitor"
 path = "src/main.rs"
 
 [dependencies]
-batterydock-core = { git = "https://github.com/jorjanion/BatteryDock", rev = "a008c12e8536763cdde019acb72c692e7f4ba602" }
+batterydock-core = { git = "https://github.com/jorjanion/BatteryDock", rev = "b8e7602f5ff626d4e90c1f0318820d0c641a29c4" }
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 parking_lot = "0.12"
