@@ -23,7 +23,6 @@ pub struct DetectedGame {
 
 #[derive(Debug, Clone, Default)]
 pub struct GroupedOffender {
-    #[allow(dead_code)]
     pub key: String,
     pub name: String,
     pub count: usize,

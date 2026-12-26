@@ -276,6 +276,10 @@ pub fn render_compact(
             } else {
                 ACCENT_EMERALD
             };
+            let bg_ram = state
+                .split
+                .bg_ram_bytes
+                .saturating_add(state.split.self_ram_bytes);
             draw_metric_tile(
                 rt,
                 fonts,
@@ -283,7 +287,7 @@ pub fn render_compact(
                 r3,
                 "BG",
                 &format!("{:.0}%", state.split.bg_cpu_pct),
-                &format!("{:.1}G", state.split.bg_ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0)),
+                &format!("{:.1}G", bg_ram as f64 / (1024.0 * 1024.0 * 1024.0)),
                 bg_c,
             );
         }

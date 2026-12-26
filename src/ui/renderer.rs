@@ -605,19 +605,20 @@ unsafe fn draw_gpu_card(
     let samples = state.history.gpu_pct.ordered_vec();
     draw_sparkline(factory, rt, brush, spark_r, &samples, 100.0, ACCENT_CYAN);
 
-    // Bottom VRAM bar
+    // Bottom VRAM bar with percentage
     let bar_y = rect.bottom - 24.0;
-    let vram_pct = if state.hw.gpu.vram_total_bytes > 0 {
+    let vram_frac = if state.hw.gpu.vram_total_bytes > 0 {
         state.hw.gpu.vram_used_bytes as f32 / state.hw.gpu.vram_total_bytes as f32
     } else {
         0.0
     };
-    draw_single_bar(rt, brush, rc(inner_l, bar_y, inner_r, bar_y + 6.0), vram_pct, ACCENT_CYAN);
+    let vram_pct = (vram_frac * 100.0).clamp(0.0, 100.0);
+    draw_single_bar(rt, brush, rc(inner_l, bar_y, inner_r, bar_y + 6.0), vram_frac, ACCENT_CYAN);
     let mem_extra = state
         .hw
         .gpu
         .memory_clock_mhz
-        .map(|m| format!("   {} {m} MHz", s.mem_clock))
+        .map(|m| format!("  |  {} {m} MHz", s.mem_clock))
         .unwrap_or_default();
     brush.SetColor(&TEXT_MUTED);
     draw_text(
@@ -625,10 +626,11 @@ unsafe fn draw_gpu_card(
         &fonts.tiny,
         brush,
         &format!(
-            "{} {} / {}{}",
+            "{} {} / {} ({:.0}%){}",
             s.vram,
             fmt_gb(state.hw.gpu.vram_used_bytes),
             fmt_gb(state.hw.gpu.vram_total_bytes),
+            vram_pct,
             mem_extra
         ),
         rc(inner_l, rect.bottom - 16.0, inner_r, rect.bottom - 2.0),
@@ -661,14 +663,18 @@ unsafe fn draw_ram_cooling_strip(
     brush.SetColor(&TEXT_PRIMARY);
     draw_tabular_text(rt, dwrite, fonts, &fonts.body_right, brush, &ram_label, rc(inner_r - 220.0, rect.top + 11.0, inner_r, rect.top + 31.0));
 
-    // Full-width segmented RAM bar
+    // Full-width segmented RAM bar (game vs background+self == exact ram_used_bytes)
     let total = state.hw.cpu_ram.ram_total_bytes.max(1) as f32;
+    let bg_plus_self = state
+        .split
+        .bg_ram_bytes
+        .saturating_add(state.split.self_ram_bytes);
     draw_split_bar(
         rt,
         brush,
         rc(inner_l, rect.top + 38.0, inner_r, rect.top + 46.0),
         state.split.game_ram_bytes as f32,
-        state.split.bg_ram_bytes as f32,
+        bg_plus_self as f32,
         total,
     );
 
@@ -818,9 +824,14 @@ unsafe fn draw_game_panel(
     brush.SetColor(&ACCENT_CYAN);
     rt.FillEllipse(&D2D1_ELLIPSE { point: pt(lx - 54.0, rect.top + 26.0), radiusX: 3.5, radiusY: 3.5 }, brush);
 
-    // 3 segmented split bars: CPU, GPU, RAM
-    let mut y = rect.top + 48.0;
+    // 4 segmented split bars: CPU, GPU, VRAM, RAM (all reconciled with canonical hardware totals)
+    let mut y = rect.top + 46.0;
     let ram_total = state.hw.cpu_ram.ram_total_bytes.max(1) as f32;
+    let vram_total = state.hw.gpu.vram_total_bytes.max(1) as f32;
+    let ram_bg_shown = state
+        .split
+        .bg_ram_bytes
+        .saturating_add(state.split.self_ram_bytes);
     let rows = [
         (
             "CPU",
@@ -839,24 +850,32 @@ unsafe fn draw_game_panel(
             format!("{:.1}%", state.split.bg_gpu_pct),
         ),
         (
+            "VRAM",
+            state.split.game_vram_bytes as f32,
+            state.split.bg_vram_bytes as f32,
+            vram_total,
+            fmt_gb(state.split.game_vram_bytes),
+            fmt_gb(state.split.bg_vram_bytes),
+        ),
+        (
             "RAM",
             state.split.game_ram_bytes as f32,
-            state.split.bg_ram_bytes as f32,
+            ram_bg_shown as f32,
             ram_total,
             fmt_gb(state.split.game_ram_bytes),
-            fmt_gb(state.split.bg_ram_bytes),
+            fmt_gb(ram_bg_shown),
         ),
     ];
 
     for (label, g_val, b_val, max_v, g_txt, b_txt) in rows {
         brush.SetColor(&TEXT_SECONDARY);
-        draw_text(rt, &fonts.small_medium, brush, label, rc(inner_l, y, inner_l + 44.0, y + 20.0));
-        draw_split_bar(rt, brush, rc(inner_l + 48.0, y + 6.0, inner_r - 134.0, y + 14.0), g_val, b_val, max_v);
+        draw_text(rt, &fonts.small_medium, brush, label, rc(inner_l, y, inner_l + 46.0, y + 20.0));
+        draw_split_bar(rt, brush, rc(inner_l + 50.0, y + 6.0, inner_r - 134.0, y + 14.0), g_val, b_val, max_v);
         brush.SetColor(&ACCENT_CYAN);
         draw_tabular_text(rt, dwrite, fonts, &fonts.small_right, brush, &g_txt, rc(inner_r - 130.0, y, inner_r - 66.0, y + 20.0));
         brush.SetColor(&ACCENT_AMBER);
         draw_tabular_text(rt, dwrite, fonts, &fonts.small_right, brush, &b_txt, rc(inner_r - 64.0, y, inner_r, y + 20.0));
-        y += 28.0;
+        y += 26.0;
     }
 
     // Divider
@@ -951,9 +970,8 @@ unsafe fn draw_game_panel(
             rc(col_ram_r - 62.0, row_r.top, col_ram_r, row_r.bottom),
         );
 
-        // Safe 2-click End pill
-        let primary_pid = proc_info.pids.first().copied().unwrap_or(0);
-        let is_confirm = state.confirm_kill_pid == Some(primary_pid);
+        // Safe 2-click End pill (kills all non-protected PIDs in this grouped app)
+        let is_confirm = state.confirm_kill_key.as_deref() == Some(proc_info.key.as_str());
         let btn_r = rc(inner_r - col_action_w, row_r.top + 3.0, inner_r, row_r.bottom - 3.0);
         let hover_btn = state.hover_rect_matches(btn_r);
         brush.SetColor(&if is_confirm {
@@ -978,9 +996,10 @@ unsafe fn draw_game_panel(
         );
         hits.push(HitZone {
             rect: btn_r,
-            action: HitAction::KillProcess {
-                pid: primary_pid,
+            action: HitAction::KillProcessGroup {
+                key: proc_info.key.clone(),
                 name: proc_info.name.clone(),
+                pids: proc_info.pids.clone(),
             },
         });
 
