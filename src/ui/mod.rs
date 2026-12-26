@@ -482,15 +482,26 @@ impl SharedApp {
     fn tick_telemetry(&mut self) {
         self.ticks = self.ticks.saturating_add(1);
         let cpu_ram = self.cpu_ram.sample();
-        let gpu = if let Some(ref mut nvml) = self.nvml {
-            nvml.sample()
+        let mut gpu = if let Some(ref mut nvml) = self.nvml {
+            let mut g = nvml.sample();
+            self.gpu_fallback.merge_per_pid_into(&mut g.per_pid);
+            g
         } else {
             self.gpu_fallback.sample()
         };
         let sensors = self.sensors.sample();
 
         let processes = self.proc_sampler.sample(&gpu.per_pid);
-        let split = self.detector.analyze(&processes, self.proc_sampler.self_pid());
+        let hw = HardwareSnapshot {
+            cpu_ram,
+            gpu: {
+                // Keep per_pid out of UI snapshot clones to avoid unnecessary allocations
+                gpu.per_pid.clear();
+                gpu
+            },
+            sensors,
+        };
+        let split = self.detector.analyze(&processes, self.proc_sampler.self_pid(), &hw);
 
         // Auto-restore optimizer when the tracked game closes
         let had_game = self.view.split.game.is_some();
@@ -500,11 +511,6 @@ impl SharedApp {
             self.set_banner(strings(self.view.lang).opt_restored);
         }
 
-        let hw = HardwareSnapshot {
-            cpu_ram,
-            gpu,
-            sensors,
-        };
         self.view.history.record(&hw, split.bg_cpu_pct);
         self.view.session = self.session_tracker.update(&hw, &split);
         self.view.active_session_duration = self.session_tracker.active_duration();

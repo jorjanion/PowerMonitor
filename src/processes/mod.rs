@@ -31,7 +31,6 @@ pub struct ProcessInfo {
     pub cpu_pct: f32,
     pub gpu_pct: f32,
     pub ram_bytes: u64,
-    #[allow(dead_code)]
     pub vram_bytes: u64,
     pub has_fullscreen_window: bool,
     pub has_visible_window: bool,
@@ -156,10 +155,11 @@ impl ProcessSampler {
                             )
                             .as_bool()
                             {
-                                ram_bytes = if counters.PrivateUsage > 0 {
-                                    counters.PrivateUsage as u64
-                                } else {
+                                // WorkingSetSize matches resident physical RAM instead of inflated virtual commit.
+                                ram_bytes = if counters.WorkingSetSize > 0 {
                                     counters.WorkingSetSize as u64
+                                } else {
+                                    counters.PrivateUsage as u64
                                 };
                             }
                             let _ = CloseHandle(handle);

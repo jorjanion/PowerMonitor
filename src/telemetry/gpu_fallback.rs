@@ -13,64 +13,158 @@ const PDH_MORE_DATA: u32 = 0x8000_07D2;
 
 pub struct FallbackGpuSampler {
     name: String,
+    primary_luid: String,
     vram_total_bytes: u64,
     pdh_query: isize,
     pdh_engine_counter: isize,
-    pdh_mem_counter: isize,
+    pdh_adapter_mem_counter: isize,
+    pdh_proc_mem_counter: isize,
 }
 
 impl FallbackGpuSampler {
     pub fn new() -> Self {
-        let (name, vram_total_bytes) = query_dxgi_primary_adapter();
-        let (pdh_query, pdh_engine_counter, pdh_mem_counter) = init_gpu_pdh();
+        let (name, primary_luid, vram_total_bytes) = query_dxgi_primary_adapter();
+        let (pdh_query, pdh_engine_counter, pdh_adapter_mem_counter, pdh_proc_mem_counter) =
+            init_gpu_pdh();
         Self {
             name,
+            primary_luid,
             vram_total_bytes,
             pdh_query,
             pdh_engine_counter,
-            pdh_mem_counter,
+            pdh_adapter_mem_counter,
+            pdh_proc_mem_counter,
         }
     }
 
     pub fn sample_per_pid(&self) -> (f32, u64, HashMap<u32, PidGpuUsage>) {
-        let mut per_pid: HashMap<u32, PidGpuUsage> = HashMap::new();
-        let mut total_3d = 0.0f32;
-        let mut dedicated_used = 0u64;
+        let mut per_pid_primary: HashMap<u32, PidGpuUsage> = HashMap::new();
+        let mut per_pid_all: HashMap<u32, PidGpuUsage> = HashMap::new();
+        let mut total_3d_primary = 0.0f32;
+        let mut total_3d_all = 0.0f32;
+        let mut dedicated_used_primary = 0u64;
+        let mut dedicated_used_all = 0u64;
 
         if self.pdh_query == 0 {
-            return (0.0, 0, per_pid);
+            return (0.0, 0, per_pid_all);
         }
 
         unsafe {
             if PdhCollectQueryData(self.pdh_query) != 0 {
-                return (0.0, 0, per_pid);
+                return (0.0, 0, per_pid_all);
             }
 
             if self.pdh_engine_counter != 0 {
                 for (instance, val) in read_pdh_array(self.pdh_engine_counter) {
-                    if !instance.contains("engtype_3D") && !instance.contains("engtype_3d") {
+                    let lower = instance.to_ascii_lowercase();
+                    let is_relevant_engine = lower.contains("engtype_3d")
+                        || lower.contains("engtype_compute")
+                        || lower.contains("engtype_videodecode");
+                    if !is_relevant_engine {
                         continue;
                     }
                     let clamped = (val as f32).clamp(0.0, 100.0);
-                    total_3d += clamped;
-                    if let Some(pid) = parse_pid_from_instance(&instance) {
-                        let entry = per_pid.entry(pid).or_default();
-                        entry.sm_util_pct = (entry.sm_util_pct + clamped).min(100.0);
-                        entry.is_graphics = true;
+                    let is_primary =
+                        !self.primary_luid.is_empty() && lower.contains(&self.primary_luid);
+
+                    if lower.contains("engtype_3d") {
+                        total_3d_all += clamped;
+                        if is_primary {
+                            total_3d_primary += clamped;
+                        }
+                    }
+
+                    if let Some(pid) = parse_pid_from_instance(&lower) {
+                        let e_all = per_pid_all.entry(pid).or_default();
+                        e_all.sm_util_pct = (e_all.sm_util_pct + clamped).min(100.0);
+                        e_all.is_graphics = true;
+
+                        if is_primary {
+                            let e_pri = per_pid_primary.entry(pid).or_default();
+                            e_pri.sm_util_pct = (e_pri.sm_util_pct + clamped).min(100.0);
+                            e_pri.is_graphics = true;
+                        }
                     }
                 }
             }
 
-            if self.pdh_mem_counter != 0 {
-                for (_instance, val) in read_pdh_array(self.pdh_mem_counter) {
-                    if val > 0.0 {
-                        dedicated_used = dedicated_used.saturating_add(val as u64);
+            if self.pdh_proc_mem_counter != 0 {
+                for (instance, val) in read_pdh_array(self.pdh_proc_mem_counter) {
+                    if val <= 0.0 {
+                        continue;
+                    }
+                    let lower = instance.to_ascii_lowercase();
+                    let bytes = val as u64;
+                    let is_primary =
+                        !self.primary_luid.is_empty() && lower.contains(&self.primary_luid);
+
+                    if let Some(pid) = parse_pid_from_instance(&lower) {
+                        let e_all = per_pid_all.entry(pid).or_default();
+                        e_all.vram_bytes = e_all.vram_bytes.saturating_add(bytes);
+                        if bytes >= 16 * 1024 * 1024 {
+                            e_all.is_graphics = true;
+                        }
+
+                        if is_primary {
+                            let e_pri = per_pid_primary.entry(pid).or_default();
+                            e_pri.vram_bytes = e_pri.vram_bytes.saturating_add(bytes);
+                            if bytes >= 16 * 1024 * 1024 {
+                                e_pri.is_graphics = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if self.pdh_adapter_mem_counter != 0 {
+                for (instance, val) in read_pdh_array(self.pdh_adapter_mem_counter) {
+                    if val <= 0.0 {
+                        continue;
+                    }
+                    let bytes = val as u64;
+                    dedicated_used_all = dedicated_used_all.saturating_add(bytes);
+                    if !self.primary_luid.is_empty()
+                        && instance.to_ascii_lowercase().contains(&self.primary_luid)
+                    {
+                        dedicated_used_primary = dedicated_used_primary.saturating_add(bytes);
                     }
                 }
             }
         }
 
-        (total_3d.clamp(0.0, 100.0), dedicated_used, per_pid)
+        if !per_pid_primary.is_empty() || dedicated_used_primary > 0 {
+            let used = if dedicated_used_primary > 0 {
+                dedicated_used_primary
+            } else {
+                dedicated_used_all
+            };
+            (total_3d_primary.clamp(0.0, 100.0), used, per_pid_primary)
+        } else {
+            (
+                total_3d_all.clamp(0.0, 100.0),
+                dedicated_used_all,
+                per_pid_all,
+            )
+        }
+    }
+
+    /// Merges WDDM PDH per-PID GPU utilization and dedicated VRAM into an NVML `per_pid` map.
+    /// On Windows consumer drivers, `nvmlDeviceGetProcessUtilization` often returns empty/0%
+    /// and `usedGpuMemory` may be `NVML_VALUE_NOT_AVAILABLE`, whereas PDH reports exact Task Manager values.
+    pub fn merge_per_pid_into(&self, target: &mut HashMap<u32, PidGpuUsage>) {
+        let (_total_3d, _used, pdh_map) = self.sample_per_pid();
+        for (pid, pdh) in pdh_map {
+            let slot = target.entry(pid).or_default();
+            if pdh.sm_util_pct > slot.sm_util_pct {
+                slot.sm_util_pct = pdh.sm_util_pct;
+            }
+            if pdh.vram_bytes > slot.vram_bytes {
+                slot.vram_bytes = pdh.vram_bytes;
+            }
+            if pdh.is_graphics {
+                slot.is_graphics = true;
+            }
+        }
     }
 
     pub fn sample(&self) -> GpuSample {
@@ -109,12 +203,13 @@ impl Drop for FallbackGpuSampler {
     }
 }
 
-fn query_dxgi_primary_adapter() -> (String, u64) {
+fn query_dxgi_primary_adapter() -> (String, String, u64) {
     unsafe {
         let Ok(factory): windows::core::Result<IDXGIFactory1> = CreateDXGIFactory1() else {
-            return ("GPU".to_string(), 0);
+            return ("GPU".to_string(), String::new(), 0);
         };
         let mut best_name = String::new();
+        let mut best_luid = String::new();
         let mut best_vram = 0u64;
         let mut idx = 0u32;
         while let Ok(adapter) = factory.EnumAdapters1(idx) {
@@ -135,22 +230,26 @@ fn query_dxgi_primary_adapter() -> (String, u64) {
                 best_name = String::from_utf16_lossy(&desc.Description[..nul])
                     .trim()
                     .to_string();
+                best_luid = format!(
+                    "luid_0x{:08x}_0x{:08x}",
+                    desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart
+                );
                 best_vram = vram;
             }
         }
         if best_name.is_empty() {
-            ("GPU".to_string(), 0)
+            ("GPU".to_string(), String::new(), 0)
         } else {
-            (best_name, best_vram)
+            (best_name, best_luid, best_vram)
         }
     }
 }
 
-fn init_gpu_pdh() -> (isize, isize, isize) {
+fn init_gpu_pdh() -> (isize, isize, isize, isize) {
     unsafe {
         let mut query: isize = 0;
         if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 || query == 0 {
-            return (0, 0, 0);
+            return (0, 0, 0, 0);
         }
         let mut engine_counter: isize = 0;
         let _ = PdhAddEnglishCounterW(
@@ -159,15 +258,22 @@ fn init_gpu_pdh() -> (isize, isize, isize) {
             0,
             &mut engine_counter,
         );
-        let mut mem_counter: isize = 0;
+        let mut adapter_mem_counter: isize = 0;
         let _ = PdhAddEnglishCounterW(
             query,
             w!(r"\GPU Adapter Memory(*)\Dedicated Usage"),
             0,
-            &mut mem_counter,
+            &mut adapter_mem_counter,
+        );
+        let mut proc_mem_counter: isize = 0;
+        let _ = PdhAddEnglishCounterW(
+            query,
+            w!(r"\GPU Process Memory(*)\Dedicated Usage"),
+            0,
+            &mut proc_mem_counter,
         );
         let _ = PdhCollectQueryData(query);
-        (query, engine_counter, mem_counter)
+        (query, engine_counter, adapter_mem_counter, proc_mem_counter)
     }
 }
 
@@ -229,6 +335,10 @@ mod tests {
         assert_eq!(
             parse_pid_from_instance("pid_12345_luid_0x00000000_0x0001_phys_0_eng_0_engtype_3D"),
             Some(12345)
+        );
+        assert_eq!(
+            parse_pid_from_instance("pid_1812_luid_0x00000000_0x00010ccd_phys_0"),
+            Some(1812)
         );
         assert_eq!(parse_pid_from_instance("luid_0x0001"), None);
     }

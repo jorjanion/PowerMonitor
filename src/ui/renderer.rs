@@ -898,12 +898,13 @@ unsafe fn draw_game_panel(
             rt.FillRoundedRectangle(&rr(row_r, 6.0), brush);
         }
 
+        let label = proc_info.display_label();
         brush.SetColor(&TEXT_PRIMARY);
         draw_text(
             rt,
             &fonts.body,
             brush,
-            &proc_info.name,
+            &label,
             rc(inner_l + 2.0, row_r.top, col_cpu_r - 56.0, row_r.bottom),
         );
 
@@ -951,7 +952,8 @@ unsafe fn draw_game_panel(
         );
 
         // Safe 2-click End pill
-        let is_confirm = state.confirm_kill_pid == Some(proc_info.pid);
+        let primary_pid = proc_info.pids.first().copied().unwrap_or(0);
+        let is_confirm = state.confirm_kill_pid == Some(primary_pid);
         let btn_r = rc(inner_r - col_action_w, row_r.top + 3.0, inner_r, row_r.bottom - 3.0);
         let hover_btn = state.hover_rect_matches(btn_r);
         brush.SetColor(&if is_confirm {
@@ -977,7 +979,7 @@ unsafe fn draw_game_panel(
         hits.push(HitZone {
             rect: btn_r,
             action: HitAction::KillProcess {
-                pid: proc_info.pid,
+                pid: primary_pid,
                 name: proc_info.name.clone(),
             },
         });

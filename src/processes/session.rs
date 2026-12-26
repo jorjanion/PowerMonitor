@@ -284,8 +284,7 @@ impl GameSessionTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::processes::game_detect::DetectedGame;
-    use crate::processes::ProcessInfo;
+    use crate::processes::game_detect::{DetectedGame, GroupedOffender};
     use std::collections::HashSet;
 
     #[test]
@@ -305,9 +304,11 @@ mod tests {
             }),
             bg_cpu_pct: 10.0,
             bg_ram_bytes: 2 * 1024 * 1024 * 1024,
-            top_bg_offenders: vec![ProcessInfo {
-                pid: 200,
+            top_bg_offenders: vec![GroupedOffender {
+                key: "chrome.exe".to_string(),
                 name: "chrome.exe".to_string(),
+                count: 1,
+                pids: vec![200],
                 cpu_pct: 8.0,
                 ram_bytes: 1024 * 1024 * 1024,
                 ..Default::default()
